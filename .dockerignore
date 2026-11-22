@@ -1,0 +1,5 @@
+*
+!root/install.sh
+!root/tmp/epglv_utf8.patch
+!root/usr/local/bin/mariadb-epglv.sh
+!root/docker-entrypoint-initdb.d/mysql-first-time.sql

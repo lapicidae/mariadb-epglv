@@ -28,15 +28,15 @@ The images are automatically rebuilt when any of the following sources receive a
 
 Images are published to [GitHub Container Registry](https://ghcr.io/lapicidae/mariadb-epglv) (`ghcr.io/lapicidae/mariadb-epglv`) and [Docker Hub](https://hub.docker.com/r/lapicidae/mariadb-epglv) (`lapicidae/mariadb-epglv`).
 
-|                       Tag                       | Description                                                                                                                                                                                             |
-| :---------------------------------------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|                    `latest`                     | Latest stable release based on the official [MariaDB](https://hub.docker.com/_/mariadb/tags?name=latest) image (always points to the highest MariaDB version)                                           |
-|                    `mariadb`                    | Latest stable release based on the official [MariaDB](https://hub.docker.com/_/mariadb/tags?name=latest) image with the latest `epglv` release tag                                                      |
-|                      `lts`                      | Long-Term Support release based on the official [MariaDB (`lts`)](https://hub.docker.com/_/mariadb/tags?name=lts) image                                                                                 |
-| `12`, `12.3`, `12.3.x` / `13`, `13.0`, `13.0.2` | Version-pinned MariaDB-based images following the MariaDB version (`<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>`)                                                                             |
-|                    `alpine`                     | Stable release based on [Alpine Linux](https://hub.docker.com/_/alpine/tags?name=latest) _(usually contains an older [MariaDB version](https://pkgs.alpinelinux.org/package/edge/main/x86_64/mariadb))_ |
-|  `alpine-11`, `alpine-11.8`, `alpine-11.8.10`   | Version-pinned Alpine images following the packaged Alpine MariaDB version                                                                                                                              |
-|                      `dev`                      | Development build with `epglv` from the `vdr-epg-daemon` `master` branch (MariaDB base)                                                                                                                 |
+| Tag                                          | Description                                                                                                                                                                                             |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `latest`                                     | Latest stable release based on the official [MariaDB](https://hub.docker.com/_/mariadb/tags?name=latest) image (always points to the highest MariaDB version)                                           |
+| `mariadb`                                    | Latest stable release based on the official [MariaDB](https://hub.docker.com/_/mariadb/tags?name=latest) image with the latest `epglv` release tag                                                      |
+| `lts`                                        | Long-Term Support release based on the official [MariaDB (`lts`)](https://hub.docker.com/_/mariadb/tags?name=lts) image                                                                                 |
+| `12`, `12.3`, `12.3.4`                       | Version-pinned MariaDB-based images following the MariaDB version (`<major>`, `<major>.<minor>`, `<major>.<minor>.<patch>`)                                                                             |
+| `alpine`                                     | Stable release based on [Alpine Linux](https://hub.docker.com/_/alpine/tags?name=latest) _(usually contains an older [MariaDB version](https://pkgs.alpinelinux.org/package/edge/main/x86_64/mariadb))_ |
+| `alpine-11`, `alpine-11.8`, `alpine-11.8.10` | Version-pinned Alpine images following the packaged Alpine MariaDB version                                                                                                                              |
+| `dev`                                        | Development build with `epglv` from the `vdr-epg-daemon` `master` branch (MariaDB base)                                                                                                                 |
 
 ## Getting Started
 
@@ -47,13 +47,15 @@ Images are published to [GitHub Container Registry](https://ghcr.io/lapicidae/ma
 
 ### Extra Parameters
 
+All parameters below are optional environment variables passed via `docker run -e KEY=VALUE` or `environment:` in [docker-compose.yml](docker-compose.yml).
+
 #### EPGlv specific variables:
 
-| Parameter                 | Function                                                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `-e LANG=en_US.UTF-8`     | Default locale; see [list](https://sourceware.org/git/?p=glibc.git;a=blob_plain;f=localedata/SUPPORTED;hb=HEAD) (epglv seems to require initialized locales) |
-| `-e TZ=Europe/London`     | Optional - Specify timezone                                                                                                                                  |
-| `-e EPGD_RECOMMEND=false` | Optional - Disable recommended settings                                                                                                                      |
+| Parameter        | Default     | Function                                                                                                                                    |
+| ---------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LANG`           | en_US.UTF-8 | Locale for MariaDB (see [list](https://sourceware.org/git/?p=glibc.git;a=blob_plain;f=localedata/SUPPORTED;hb=HEAD); **ignored on Alpine**) |
+| `TZ`             | UTC         | Timezone (e.g. `Europe/London`)                                                                                                             |
+| `EPGD_RECOMMEND` | true        | Apply recommended MariaDB settings (`false` to disable)                                                                                     |
 
 #### Fine-tuning the recommended settings:
 

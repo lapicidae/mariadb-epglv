@@ -1,16 +1,17 @@
-version: '2.4'
 services:
   db:
-    image: 'ghcr.io/lapicidae/mariadb-epglv:latest'
+    image: ghcr.io/lapicidae/mariadb-epglv:latest
     container_name: mariadb-epglv
     volumes:
-      - './MySQL:/var/lib/mysql:rw'
+      - ./MySQL:/var/lib/mysql
     environment:
       - MARIADB_AUTO_UPGRADE=true
+      # Prefer MARIADB_ROOT_PASSWORD over an empty root password in production
       - MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=true
-      - EPGD_RECOMMEND=yes
+      # - MARIADB_ROOT_PASSWORD=changeme
       - TZ=Europe/Berlin
-    network_mode: bridge
+      # - LANG=de_DE.UTF-8           # MariaDB images only (ignored on Alpine)
+      # - EPGD_RECOMMEND=false       # Disable recommended settings (see README.md)
     ports:
       - '3306:3306'
     restart: unless-stopped

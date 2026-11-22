@@ -1,8 +1,7 @@
 #!/bin/bash
 
 ## exit when any command fails
-set -e
-
+set -eE
 
 ## Ideally, change these variables via 'docker build-arg'
 # e.g.: docker build --tag mariadb-epglv --build-arg EPGD_DEV=true .
@@ -15,38 +14,19 @@ baseTAG=${baseTAG:-"latest"}
 mariadbVersion=${mariadbVersion:-"unknown"}
 LANG=${LANG:-"en_US.UTF-8"}
 
-
 ## Do not change!
-LC_ALL="C"
-
+export LC_ALL="C"
 
 ## colored notifications
 _ntfy() {
 	printf '\e[36;1;2m**** %-6s ****\e[m\n' "$@"
 }
 
-
 ## error messages before exiting
 trap 'printf "\n\e[35;1;2m%s\e[m\n" "KILLED!"; exit 130' INT
 trap 'printf "\n\e[31;1;2m> %s\nCommand terminated with exit code %s.\e[m\n" "$BASH_COMMAND" "$?"' ERR
 
-
-## Profit!
-_ntfy 'prepare'
-
 if [ "$baseIMAGE" = 'alpine' ]; then
-	runtimePKG=(
-		coreutils
-		findutils
-		mariadb
-		mariadb-backup
-		mariadb-client
-		mariadb-server-utils
-		pwgen
-		socat
-		tzdata
-		zstd
-	)
 	buildPKG=(
 		gcc
 		git
@@ -54,179 +34,231 @@ if [ "$baseIMAGE" = 'alpine' ]; then
 		mariadb-dev
 		musl-dev
 		patch
-		python3-dev
 	)
-
-	installPKG="apk add --no-cache --upgrade"
-	removePKG="apk del --no-cache"
+	installPKG=(apk add --no-cache --upgrade)
+	removePKG=(apk del --no-cache)
 	mariadbPLGDIR='/usr/lib/mariadb/plugin'
-
 elif [ "$baseIMAGE" = 'mariadb' ]; then
-	runtimePKG=(
-		locales
-	)
 	buildPKG=(
 		build-essential
 		git
-		libcrypto++-dev
 		libmariadb-dev
-		libmariadbd-dev
-		libssl-dev
-		python3-dev
-		zlib1g-dev
 	)
-
 	export DEBIAN_FRONTEND="noninteractive"
-	installPKG="apt-get install -qy --no-install-recommends"
-	removePKG="apt-get purge -qy --auto-remove"
-	mariadbPLGDIR='/usr/lib/mysql/plugin'
-	_ntfy 'upgrade'
-	if ! stat -c "%a" '/tmp' | grep -q '1777'; then		# Workaround for apt GPG error
-		chmod 1777 /tmp
+	installPKG=(apt-get install -qy --no-install-recommends)
+	removePKG=(apt-get purge -qy --auto-remove)
+	serverBin="$(command -v mariadbd || command -v mysqld || true)"
+	mariadbPLGDIR=''
+	if [ -n "$serverBin" ]; then
+		while read -r key val _; do
+			if [ "$key" = 'plugin-dir' ] && [[ "$val" == /* ]]; then
+				mariadbPLGDIR="${val%/}"
+				break
+			fi
+		done < <("$serverBin" --verbose --help 2>/dev/null)
 	fi
-	apt-get update -qq
+	mariadbPLGDIR="${mariadbPLGDIR:-/usr/lib/mysql/plugin}"
 else
 	printf '\e[31;1;2m!!! WRONG BASE IMAGE !!!\e[m\n'
 	exit 1
 fi
 
+_apt_update() {
+	if [ "$baseIMAGE" = 'mariadb' ]; then
+		if ! stat -c "%a" '/tmp' | grep -q '1777'; then	# Workaround for apt GPG error
+			chmod 1777 /tmp
+		fi
+		apt-get update -qq
+	fi
+}
 
+phase_build_deps() {
+	_ntfy 'install build packages'
+	_apt_update
+	"${installPKG[@]}" "${buildPKG[@]}"
+}
 
-_ntfy 'install runtime packages'
-$installPKG "${runtimePKG[@]}"
+phase_build() {
+	local target='mysqlepglv.so'
+	local commitTs
 
-if [ "$baseIMAGE" = 'alpine' ]; then
-	_ntfy 'install gosu'
-	echo '@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing' >> '/etc/apk/repositories'
-	$installPKG gosu@testing
-fi
-
-_ntfy 'install build packages'
-$installPKG "${buildPKG[@]}"
-
-if [ "$baseIMAGE" = 'mariadb' ]; then
-	_ntfy 'locale'
-
-	# Extract locale components
-	lang_name="${LANG%%.*}"      # e.g. "de_DE" (locale base name)
-	lang_charmap="${LANG#*.}"    # e.g. "UTF-8" (character set encoding)
-	lang_language="${LANG%%_*}"  # e.g. "de"    (language code)
-
-	locale_alias='/usr/share/locale/locale.alias'
-
-	if [ -f "$locale_alias" ]; then
-		localedef -i "${lang_name}" -c -f "${lang_charmap}" -A "${locale_alias}" "${LANG}"
-	else
-		localedef -i "${lang_name}" -c -f "${lang_charmap}" "${LANG}"
+	if [ "$EPGD_DEV" != 'true' ] && { [ -z "$epgdVersion" ] || [ "$epgdVersion" = 'unknown' ]; }; then
+		epgdVersion="$(git ls-remote --tags --sort=-version:refname --refs "$epgdREPO" | head -n 1 | cut -d/ -f3)"
 	fi
 
-	locale-gen "${LANG}"
-	update-locale LANG="${LANG}" LANGUAGE="${lang_name}:${lang_language}"
-fi
+	_ntfy "compile & install ${epgdVersion}"
+	rm -rf /tmp/vdr-epg-daemon
+	if [ "$EPGD_DEV" = 'true' ] || [ -z "$epgdVersion" ] || [ "$epgdVersion" = 'unknown' ]; then
+		git clone --depth 1 "$epgdREPO" /tmp/vdr-epg-daemon
+	else
+		git -c advice.detachedHead=false clone --depth 1 --single-branch --branch "$epgdVersion" "$epgdREPO" /tmp/vdr-epg-daemon || \
+			git clone --depth 1 "$epgdREPO" /tmp/vdr-epg-daemon
+	fi
+	cd /tmp/vdr-epg-daemon/epglv || exit 1
 
-# _ntfy 'bash tweaks'
-# {
-#     printf '[ -r /usr/local/bin/contenv2env ] && . /usr/local/bin/contenv2env\n'
-#     printf '[ -r /etc/bash.aliases ] && . /etc/bash.aliases\n'
-# } >> /etc/bash.bashrc
-# rm -rf /root/.bashrc
+	if [ "$baseIMAGE" = 'alpine' ]; then
+		patch -p1 -i /tmp/epglv_utf8.patch -d /tmp/vdr-epg-daemon
+		make -f Makefile.alpine
+		target='epglv.so'
+	else
+		make all
+	fi
 
-# _ntfy 'create epgd user'
-# useradd --uid 911 --system --no-create-home --shell /bin/false epgd
-# usermod -a -G users epgd
+	strip --strip-unneeded "${target}"
+	install -D -m 644 "${target}" "/out-epglv${mariadbPLGDIR}/mysqlepglv.so"
 
-_ntfy 'folders and symlinks'
-if [ "$baseIMAGE" = 'alpine' ]; then
-	mkdir -p /var/lib/mysql/mysql
-	touch /var/lib/mysql/mysql/user.frm
-	rm -rf /var/lib/mysql
-	mkdir -p /var/lib/mysql /run/mysqld
-fi
-ln -s /usr/local/bin/mariadb-epglv.sh /mariadb-epglv.sh
+	commitTs="$(TZ=UTC git log -1 --format=%cd --date=format-local:'%Y%m%d%H%M.%S')"
+	TZ=UTC find /out-epglv -exec touch -t "${commitTs}" {} +
 
-if [ "$EPGD_DEV" != 'true' ] && { [ -z "$epgdVersion" ] || [ "$epgdVersion" = 'unknown' ]; }; then
-	epgdVersion="$(git ls-remote --tags --sort=-version:refname --refs "$epgdREPO" | head -n 1 | cut -d/ -f3)"
-fi
+	cd /tmp || exit 1
+	rm -rf /tmp/vdr-epg-daemon
+}
 
-_ntfy "compile & install ${epgdVersion}"
-cd /tmp || exit 1
-if [ "$EPGD_DEV" = 'true' ] || [ -z "$epgdVersion" ] || [ "$epgdVersion" = 'unknown' ]; then
-	git clone "$epgdREPO" vdr-epg-daemon
-else
-	git -c advice.detachedHead=false clone "$epgdREPO" --single-branch --branch "$epgdVersion" vdr-epg-daemon || \
-		git clone "$epgdREPO" vdr-epg-daemon
-fi
-cd vdr-epg-daemon/epglv || exit 1
-if [ "$baseIMAGE" = 'alpine' ]; then
-	patch -p1 -i /tmp/epglv_utf8.patch -d /tmp/vdr-epg-daemon
-	make -f Makefile.alpine
-else
-	sed -i "s/^MYSQL_PLGDIR :=.*/MYSQL_PLGDIR := ${mariadbPLGDIR//\//\\/}/g" Makefile
-	make all
-fi
-make install
+phase_runtime() {
+	_ntfy 'prepare'
+	local runtimePKG=()
+	if [ "$baseIMAGE" = 'alpine' ]; then
+		runtimePKG=(
+			coreutils
+			findutils
+			mariadb
+			mariadb-client
+			mariadb-server-utils
+			pwgen
+			socat
+			tzdata
+			zstd
+		)
+	else
+		runtimePKG=(
+			locales
+		)
+		_apt_update
+	fi
 
-_ntfy 'change permissions'
-if [ "$baseIMAGE" = 'alpine' ]; then
-	chown -R mysql:mysql /var/lib/mysql /run/mysqld
-	chmod 1777 /run/mysqld
-fi
-chmod 755 /usr/local/bin/mariadb-epglv.sh
+	_ntfy 'install runtime packages'
+	"${installPKG[@]}" "${runtimePKG[@]}"
 
-if [ "$baseIMAGE" = 'alpine' ]; then
-	_ntfy 'workarounds'
-	# comment out a few problematic configuration values
-	find /etc/my* -name '*.cnf' -print0 \
-		| xargs -0 grep -lE '^(bind-address|log|user\s)' \
-		| xargs -0 -I {} bash -c 'sed -Ei "s/^(bind-address|log|user\s)/#&/" "{}"'
-	# don't reverse lookup hostnames, they are usually another container
-	printf "[mariadb]\nhost-cache-size=0\nskip-name-resolve\n" > /etc/my.cnf.d/05-skipcache.cnf
-fi
+	if [ "$baseIMAGE" = 'alpine' ]; then
+		_ntfy 'install gosu'
+		if ! grep -q '^@testing ' /etc/apk/repositories; then
+			echo '@testing https://dl-cdn.alpinelinux.org/alpine/edge/testing' >> '/etc/apk/repositories'
+		fi
+		"${installPKG[@]}" gosu@testing
 
-if [ "$baseIMAGE" = 'alpine' ]; then
-	_ntfy 'configuration'
-	# sed -i '/\[client-server\]/a\socket = /run/mysqld/mysqld.sock' /etc/my.cnf
-	sed -i '/^skip-networking/ s/./#&/' /etc/my.cnf.d/mariadb-server.cnf
+		_ntfy 'folders and symlinks'
+		rm -rf /var/lib/mysql
+		mkdir -p /var/lib/mysql /run/mysqld
+		ln -sf /usr/local/bin/mariadb-epglv.sh /mariadb-epglv.sh
 
-	printf '%s\n%s\n%s\n%s\n%s\n\n' \
-	  '# this is only for the mariadbd daemon' \
-	  '[mariadbd]' \
-	  'pid-file=/run/mysqld/mysqld.pid' \
-	  'basedir=/usr' \
-	  'expire_logs_days=10 ' \
-	>> '/etc/my.cnf.d/mariadb-server.cnf'
-fi
+		_ntfy 'change permissions'
+		chown -R mysql:mysql /var/lib/mysql /run/mysqld
+		chmod 1777 /run/mysqld
+		if [ -f /usr/local/bin/mariadb-epglv.sh ]; then
+			chmod 755 /usr/local/bin/mariadb-epglv.sh
+		fi
 
-if [ "$baseIMAGE" = 'alpine' ]; then
-	_ntfy 'entrypoint & healthcheck'
-	wget -O /usr/local/bin/docker-entrypoint.sh https://github.com/MariaDB/mariadb-docker/raw/refs/heads/master/docker-entrypoint.sh
-	chmod 755 /usr/local/bin/docker-entrypoint.sh
-	sed -i "s/%%MARIADB_VERSION_BASIC%%/${mariadbVersion}/g" /usr/local/bin/docker-entrypoint.sh
-	wget -O /usr/local/bin/healthcheck.sh https://github.com/MariaDB/mariadb-docker/raw/refs/heads/master/healthcheck.sh
-	chmod 755 /usr/local/bin/healthcheck.sh
-fi
+		_ntfy 'workarounds'
+		# comment out a few problematic configuration values
+		find /etc/my* -name '*.cnf' -print0 \
+			| xargs -0 grep -lE '^(bind-address|log|user\s)' \
+			| xargs -0 -I {} bash -c 'sed -Ei "s/^(bind-address|log|user\s)/#&/" "{}"'
+		# don't reverse lookup hostnames, they are usually another container
+		printf '[mariadb]\nhost-cache-size=0\nskip-name-resolve\n' > /etc/my.cnf.d/05-skipcache.cnf
 
-_ntfy 'cleanup'
-$removePKG "${buildPKG[@]}"
+		_ntfy 'configuration'
+		sed -i '/^skip-networking/ s/./#&/' /etc/my.cnf.d/mariadb-server.cnf
 
-if [ "$baseIMAGE" = 'alpine' ]; then
-	rm -rf \
-		/tmp/* \
-		/var/tmp/* \
-		/var/cache/apk/*
-else
-	apt-get clean
-	rm -rf \
-		/var/lib/apt/lists/* \
-		/tmp/* \
-		/var/tmp/*
-fi
+		printf '%s\n%s\n%s\n%s\n%s\n\n' \
+			'# this is only for the mariadbd daemon' \
+			'[mariadbd]' \
+			'pid-file=/run/mysqld/mysqld.pid' \
+			'basedir=/usr' \
+			'expire_logs_days=10 ' \
+		>> '/etc/my.cnf.d/mariadb-server.cnf'
 
-## Delete this script if it is running in a Docker container
-if [ -f '/.dockerenv' ] || [ "$inVM" = 'true' ]; then
-	_ntfy "delete this installer ($0)"
-	rm -- "$0"
-fi
+		_ntfy 'entrypoint & healthcheck'
+		wget -O /usr/local/bin/docker-entrypoint.sh https://github.com/MariaDB/mariadb-docker/raw/refs/heads/master/docker-entrypoint.sh
+		chmod 755 /usr/local/bin/docker-entrypoint.sh
+		sed -i "s/%%MARIADB_VERSION_BASIC%%/${mariadbVersion}/g" /usr/local/bin/docker-entrypoint.sh
+		wget -O /usr/local/bin/healthcheck.sh https://github.com/MariaDB/mariadb-docker/raw/refs/heads/master/healthcheck.sh
+		chmod 755 /usr/local/bin/healthcheck.sh
+	else
+		_ntfy 'locale'
+		local lang_name="${LANG%%.*}"
+		local lang_language="${LANG%%_*}"
+		local -a req_locales=('de_DE.UTF-8')
+		if [ "$LANG" != 'de_DE.UTF-8' ]; then
+			req_locales+=("$LANG")
+		fi
+		locale-gen "${req_locales[@]}"
+		update-locale LANG="${LANG}" LANGUAGE="${lang_name}:${lang_language}"
 
-_ntfy 'all done'
-printf '\e[32;1;2m>>> DONE! <<<\e[m\n'
+		_ntfy 'folders and symlinks'
+		ln -sf /usr/local/bin/mariadb-epglv.sh /mariadb-epglv.sh
+
+		_ntfy 'change permissions'
+		if [ -f /usr/local/bin/mariadb-epglv.sh ]; then
+			chmod 755 /usr/local/bin/mariadb-epglv.sh
+		fi
+	fi
+
+	_ntfy 'cleanup'
+	if [ "$baseIMAGE" = 'alpine' ]; then
+		rm -rf /var/tmp/* /var/cache/apk/*
+	else
+		apt-get clean
+		rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /var/tmp/*
+	fi
+	find /tmp -mindepth 1 -maxdepth 1 ! -name 'install.sh' ! -name 'epglv_utf8.patch' -exec rm -rf {} +
+}
+
+phase_all() {
+	phase_runtime
+	phase_build_deps
+	phase_build
+	cp -a /out-epglv/. /
+
+	if [ -f /usr/local/bin/mariadb-epglv.sh ]; then
+		chmod 755 /usr/local/bin/mariadb-epglv.sh
+	fi
+
+	_ntfy 'cleanup'
+	"${removePKG[@]}" "${buildPKG[@]}"
+	if [ "$baseIMAGE" = 'alpine' ]; then
+		rm -rf /out-epglv /var/tmp/* /var/cache/apk/*
+	else
+		apt-get clean
+		rm -rf /out-epglv /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /var/tmp/*
+	fi
+	find /tmp -mindepth 1 -maxdepth 1 ! -name 'install.sh' -exec rm -rf {} +
+
+	if [ "$0" = '/install.sh' ] && { [ -f '/.dockerenv' ] || [ "$inVM" = 'true' ]; }; then
+		_ntfy "delete this installer ($0)"
+		rm -f -- "$0"
+	fi
+}
+
+_usage() {
+	cat <<EOF
+Usage: $0 [phase]
+
+Phases:
+  all (default)     Run all phases for single-stage / VM install
+  build-deps        Install build packages
+  build             Compile and strip epglv plugin
+  runtime           Install runtime packages, locale/config and symlinks
+  -h, --help, help  Show this help
+EOF
+}
+
+case "${1:-}" in
+	""|all)         phase_all ;;
+	build-deps)     phase_build_deps ;;
+	build)          phase_build ;;
+	runtime)        phase_runtime ;;
+	-h|--help|help) _usage; exit 0 ;;
+	*)              _usage >&2; exit 1 ;;
+esac
+
+_ntfy "all done (${1:-all})"
