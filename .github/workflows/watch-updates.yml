@@ -26,8 +26,8 @@ env:
         "mariadb-lts":    { "name": "mariadb:lts",         "type": "docker",      "ref": "mariadb:lts",                                  "label": "org.opencontainers.image.base.digest" },
         "alpine":         { "name": "alpine:latest",       "type": "docker",      "ref": "alpine:latest",                                "label": "org.opencontainers.image.base.digest" },
         "alpine-mariadb": { "name": "alpine/mariadb",      "type": "alpine-apk",  "ref": "alpine:latest mariadb",                        "label": "org.opencontainers.image.version" },
-        "epglv":          { "name": "vdr-epg-daemon",      "type": "git-tag-rev", "ref": "https://github.com/horchi/vdr-epg-daemon.git", "label": "io.github.lapicidae.epglv.revision" },
-        "epglv-dev":      { "name": "vdr-epg-daemon(dev)", "type": "git-head",    "ref": "https://github.com/horchi/vdr-epg-daemon.git", "label": "io.github.lapicidae.epglv.revision" }
+        "epglv":          { "name": "vdr-epg-daemon",      "type": "git-tag-rev", "ref": "https://github.com/horchi/vdr-epg-daemon.git", "path": "epglv", "label": "io.github.lapicidae.epglv.revision" },
+        "epglv-dev":      { "name": "vdr-epg-daemon(dev)", "type": "git-head",    "ref": "https://github.com/horchi/vdr-epg-daemon.git", "path": "epglv", "label": "io.github.lapicidae.epglv.revision" }
       },
       "targets": [
         { "tag": "mariadb",  "scenario": "bld_mariadb", "sources": ["mariadb", "epglv"] },
@@ -53,9 +53,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.ACTIONS_TOKEN }}
         run: |
-          declare -A upstreamVal upstreamName upstreamLabel
+          declare -A upstreamVal upstreamName upstreamLabel upstreamRef upstreamPath
+          GIT_CACHE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$GIT_CACHE_DIR"' EXIT
 
-          while IFS='|' read -r id name type ref label; do
+          _git_path_tree() {
+              local repoUrl="$1" rev="$2" path="$3"
+              path="${path#/}"
+              path="${path%/}"
+              local dir="$GIT_CACHE_DIR/$(printf '%s' "$repoUrl" | sha256sum | cut -d' ' -f1)"
+              if [ ! -d "$dir" ]; then
+                  git clone --quiet --bare --filter=blob:none "$repoUrl" "$dir" >&2
+              fi
+              git -C "$dir" rev-parse --verify "${rev}:${path}" 2>/dev/null || true
+          }
+
+          while IFS='|' read -r id name type ref label path; do
               case "$type" in
                   docker)
                       val="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")"
@@ -71,11 +84,8 @@ jobs:
                       val="$(git ls-remote --tags --sort=-version:refname --refs "$ref" | head -n 1 | cut -d/ -f3)"
                       ;;
                   git-tag-rev)
-                      remoteTags="$(git ls-remote --tags --sort=-version:refname --refs "$ref")"
-                      topTag="$(printf '%s\n' "$remoteTags" | head -n 1 | cut -d/ -f3)"
-                      if [ -n "$topTag" ]; then
-                          val="$(printf '%s\n' "$remoteTags" | awk -v tag="$topTag" '$2 == "refs/tags/" tag {print $1; exit}')"
-                      else
+                      val="$(git ls-remote --tags --sort=-version:refname --refs "$ref" | awk 'NR==1 {print $1}')"
+                      if [ -z "$val" ]; then
                           val="$(git ls-remote "$ref" HEAD | cut -f 1)"
                       fi
                       ;;
@@ -84,10 +94,20 @@ jobs:
                       exit 1
                       ;;
               esac
+              if [ -n "$path" ]; then
+                  treeVal="$(_git_path_tree "$ref" "$val" "$path")"
+                  if [ -z "$treeVal" ]; then
+                      printf 'Error: path "%s" not found at %s in %s\n' "$path" "$val" "$ref" >&2
+                      exit 1
+                  fi
+                  val="$treeVal"
+              fi
               upstreamVal["$id"]="$val"
               upstreamName["$id"]="$name"
               upstreamLabel["$id"]="$label"
-          done < <(jq -r '.sources | to_entries[] | [.key, .value.name, .value.type, .value.ref, .value.label] | join("|")' <<< "$WATCH_CONFIG")
+              upstreamRef["$id"]="$ref"
+              upstreamPath["$id"]="$path"
+          done < <(jq -r '.sources | to_entries[] | [.key, .value.name, .value.type, .value.ref, .value.label, (.value.path // "")] | join("|")' <<< "$WATCH_CONFIG")
 
           _get_labels() {
               local raw
@@ -139,7 +159,13 @@ jobs:
                   expected="${upstreamVal[$id]}"
                   name="${upstreamName[$id]}"
                   label="${upstreamLabel[$id]}"
+                  path="${upstreamPath[$id]:-}"
                   current="$(jq -r --arg k "$label" '.[$k] // ""' <<< "$labels")"
+                  
+                  if [ -n "$path" ] && [ -n "$current" ]; then
+                      current="$(_git_path_tree "${upstreamRef[$id]}" "$current" "$path")"
+                  fi
+
                   printf '  %-24s current=%-42s upstream=%s\n' "$name" "${current:-<missing>}" "$expected"
                   if [ -n "$expected" ] && [ "$current" != "$expected" ]; then
                       reasons+=("$name")
